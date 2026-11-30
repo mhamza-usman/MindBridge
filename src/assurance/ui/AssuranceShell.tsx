@@ -18,6 +18,10 @@ import { FusionMetricsBuffer } from "../fusion/telemetryMetrics";
 import { TelemetrySource } from "../telemetry/TelemetrySource";
 import { FleetView } from "./fleet/FleetView";
 import { createReplayFleet, REPLAY_ROBOT_ID } from "../fleet/replayFleet";
+import { lazy, Suspense } from "react";
+
+// PROTOTYPE: Astryx (meta/astryx) contract panel, behind ?astryx=1.
+const AstryxContractPanel = lazy(() => import("./AstryxContractPanel"));
 import { ReplayScrubber } from "./ReplayScrubber";
 import { MonitoringPanel } from "./MonitoringPanel";
 import TelemetryLayout from "../telemetry/ui/TelemetryLayout";
@@ -62,6 +66,12 @@ export default function AssuranceShell() {
       ? new URLSearchParams(window.location.search).get('synthetic') === '1'
         || process.env.NEXT_PUBLIC_SYNTHETIC === 'true'
       : process.env.NEXT_PUBLIC_SYNTHETIC === 'true';
+
+  // PROTOTYPE flag: render the contract view with Astryx components.
+  const astryxEnabled =
+    typeof window !== 'undefined'
+      ? new URLSearchParams(window.location.search).get('astryx') === '1'
+      : false;
 
   // Fleet aggregator backed by the single real robot in the r2b dataset.
   const fleetAggregator = useMemo(
@@ -420,6 +430,11 @@ export default function AssuranceShell() {
           <div className="v2-view on">
             <div className="v2-panel v2-c12">
               <h2>Autonomy contract: {contract.mission}</h2>
+              {astryxEnabled ? (
+                <Suspense fallback={<p>Loading Astryx panel…</p>}>
+                  <AstryxContractPanel contract={contract} checks={checks} alertFocus={alertFocus} />
+                </Suspense>
+              ) : (
               <table className="v2-table">
                 <thead><tr><th>Assumption</th><th>Limit</th><th>Now</th><th>Status</th></tr></thead>
                 <tbody>
@@ -438,6 +453,7 @@ export default function AssuranceShell() {
                   })}
                 </tbody>
               </table>
+              )}
             </div>
           </div>
         )}
