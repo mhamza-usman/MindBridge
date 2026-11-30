@@ -53,7 +53,10 @@ export default function IMUGraph({ data, width = 500, height = 250 }: IMUGraphPr
             style={{ fontSize: '11px' }}
           />
           <Tooltip
-            labelFormatter={(value) => `Time: ${value.toFixed(2)}s`}
+            labelFormatter={(value) => {
+              const v = Number(value);
+              return `Time: ${Number.isFinite(v) ? v.toFixed(2) : '—'}s`;
+            }}
             contentStyle={{ fontSize: '11px', backgroundColor: '#ffffff', border: '1px solid #e5e7eb' }}
           />
           <Legend wrapperStyle={{ fontSize: '11px' }} />
