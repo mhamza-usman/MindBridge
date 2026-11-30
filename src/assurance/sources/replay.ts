@@ -13,6 +13,9 @@ const DERIVED_AGREE = 'consistency flag emitted by converter; true in nominal da
 const DERIVED_GLARE = 'fault-injection parameter from converter (0 outside injected windows)';
 const DERIVED_SAT = 'fault-injection parameter from converter (0 outside injected windows)';
 const DERIVED_IMU_RATE = 'IMU message rate from /imu topic (Hz); absent when the recording has no IMU field';
+const DERIVED_IMU_AGE = 'age of most recent IMU message at sample time (ms), from bag timestamps';
+const DERIVED_LIDAR_RATE = 'LiDAR message rate over trailing 2 s window (Hz), from bag timestamps';
+const DERIVED_LUMA = 'mean grayscale (0-255) of the most recent hawk_0_left_rgb_image frame; null before first frame';
 
 function num(v: any): number | null {
   if (v === null || v === undefined) return null;
@@ -117,11 +120,35 @@ export function replayLineToSnapshot(line: any): EvidenceSnapshot {
     };
   }
 
+  const lidarRate = num(line.lidar_rate_hz);
+  if (lidarRate !== null) {
+    items['lidar_rate_hz'] = {
+      id: 'lidar_rate_hz', label: 'LiDAR rate', value: String(lidarRate), unit: 'Hz',
+      status: lidarRate <= 0 ? 'bad' : lidarRate < 5 ? 'warn' : 'ok', source: 'replay', t, derived: DERIVED_LIDAR_RATE
+    };
+  }
+
+  const imuAge = num(line.imu_age_ms);
+  if (imuAge !== null) {
+    items['imu_age_ms'] = {
+      id: 'imu_age_ms', label: 'IMU freshness', value: String(imuAge), unit: 'ms',
+      status: imuAge > 200 ? 'bad' : imuAge > 100 ? 'warn' : 'ok', source: 'replay', t, derived: DERIVED_IMU_AGE
+    };
+  }
+
   const imuRate = num(line.imu_rate_hz);
   if (imuRate !== null) {
     items['imu_rate_hz'] = {
       id: 'imu_rate_hz', label: 'IMU rate', value: String(imuRate), unit: 'Hz',
       status: imuRate <= 0 ? 'bad' : imuRate < 10 ? 'warn' : 'ok', source: 'replay', t, derived: DERIVED_IMU_RATE
+    };
+  }
+
+  const luma = num(line.cam_mean_luma);
+  if (luma !== null) {
+    items['cam_mean_luma'] = {
+      id: 'cam_mean_luma', label: 'Camera brightness', value: String(luma),
+      status: luma < 30 ? 'bad' : luma < 60 ? 'warn' : 'ok', source: 'replay', t, derived: DERIVED_LUMA
     };
   }
 

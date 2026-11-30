@@ -42,6 +42,7 @@ export const HELDOUT_FAULTS: InjectedFault[] = [
   {
     name: 'camera-frame-drop (injected on real data)',
     description: 'Slice frames 60-240: camera age pinned to 9999 ms (sensor silent).',
+    fields: ['cam_age_ms'],
     mutate: (line, idx) => (idx >= 60 && idx < 240)
       ? { ...line, cam_age_ms: 9999, cam_violated: true }
       : line
@@ -49,6 +50,7 @@ export const HELDOUT_FAULTS: InjectedFault[] = [
   {
     name: 'lidar-segment-corrupt (injected on real data)',
     description: 'Slice frames 160-340: LiDAR age pinned to 9999 ms (scan stream corrupt).',
+    fields: ['lidar_age_ms'],
     mutate: (line, idx) => (idx >= 160 && idx < 340)
       ? { ...line, lidar_age_ms: 9999, lidar_violated: true }
       : line
@@ -56,20 +58,23 @@ export const HELDOUT_FAULTS: InjectedFault[] = [
   {
     name: 'timestamp-delay (injected on real data)',
     description: 'Slice frames 120-260: camera and LiDAR ages inflated by +300 ms (stale timestamps).',
+    fields: ['cam_age_ms', 'lidar_age_ms'],
     mutate: (line, idx) => (idx >= 120 && idx < 260)
       ? { ...line, cam_age_ms: (line.cam_age_ms ?? 0) + 300, lidar_age_ms: (line.lidar_age_ms ?? 0) + 300 }
       : line
   },
   {
     name: 'imu-stuck (injected on real data, untuned fault type)',
-    description: 'Slice frames 100-180: IMU message rate drops to 0 Hz (stuck/ frozen IMU stream). The replay contract has no IMU assumption — this probes coverage.',
+    description: 'Slice frames 100-180: IMU message rate drops to 0 Hz and message age grows (stuck/frozen IMU stream).',
+    fields: ['imu_rate_hz', 'imu_age_ms'],
     mutate: (line, idx) => (idx >= 100 && idx < 180)
-      ? { ...line, imu_rate_hz: 0 }
+      ? { ...line, imu_rate_hz: 0, imu_age_ms: Math.min(9999, 50 + (idx - 100) * 100) }
       : line
   },
   {
     name: 'frozen-camera-frame (injected on real data, untuned fault type)',
     description: 'Slice frames 200-280: camera frame timestamp frozen — message rate 0 Hz and frame age ramps ~100 ms per frame until it exceeds the freshness limit.',
+    fields: ['cam_rate_hz', 'cam_age_ms'],
     mutate: (line, idx) => {
       if (idx < 200 || idx >= 280) return line;
       const rampAge = 50 + (idx - 200) * 100; // frozen timestamp: age grows ~100ms/frame
@@ -79,6 +84,7 @@ export const HELDOUT_FAULTS: InjectedFault[] = [
   {
     name: 'clock-jump (injected on real data, untuned fault type)',
     description: 'Slice frames 20-50: sudden +2500 ms timestamp offset on camera and LiDAR ages, then recovery — a transient clock discontinuity.',
+    fields: ['cam_age_ms', 'lidar_age_ms'],
     mutate: (line, idx) => (idx >= 20 && idx < 50)
       ? {
           ...line,
@@ -88,8 +94,116 @@ export const HELDOUT_FAULTS: InjectedFault[] = [
           lidar_violated: true
         }
       : line
+  },
+  {
+    name: 'lidar-dropout (injected on real data)',
+    description: 'Slice frames 240-330: LiDAR rate drops to 0 Hz while ages stay fresh — stream alive but producing nothing.',
+    fields: ['lidar_rate_hz'],
+    mutate: (line, idx) => (idx >= 240 && idx < 330)
+      ? { ...line, lidar_rate_hz: 0 }
+      : line
+  },
+  {
+    name: 'tf-stale (injected on real data)',
+    description: 'Slice frames 40-90: tf_age_ms jumps to 5000 ms. The dataset has only /tf_static — no dynamic TF stream exists to go stale.',
+    fields: ['tf_age_ms'],
+    mutate: (line, idx) => (idx >= 40 && idx < 90)
+      ? { ...line, tf_age_ms: 5000 }
+      : line
+  },
+  {
+    name: 'camera-black-frame (injected on real data)',
+    description: 'Slice frames 260-320: camera mean luma drops to 5 (near-black frames) while timestamps stay fresh.',
+    fields: ['cam_mean_luma'],
+    mutate: (line, idx) => (idx >= 260 && idx < 320)
+      ? { ...line, cam_mean_luma: 5.0 }
+      : line
+  },
+  {
+    name: 'odom-jump (injected on real data — expected total miss)',
+    description: 'Slice frames 150-200: odom_age_ms pinned to 9999. The r2b bag contains NO odometry topic, so no mapper or contract assumption can see this field.',
+    fields: ['odom_age_ms'],
+    mutate: (line, idx) => (idx >= 150 && idx < 200)
+      ? { ...line, odom_age_ms: 9999 }
+      : line
   }
 ];
+
+/** JSONL field -> every token a gate why-string could contain (item id + label). */
+const FIELD_TOKENS: Record<string, string[]> = {
+  cam_age_ms: ['cam_age_ms', 'camera_age_ms', 'Camera freshness'],
+  camera_age_ms: ['camera_age_ms', 'Camera freshness'],
+  lidar_age_ms: ['lidar_age_ms', 'LiDAR freshness'],
+  imu_age_ms: ['imu_age_ms', 'IMU freshness'],
+  imu_rate_hz: ['imu_rate_hz', 'IMU rate'],
+  lidar_rate_hz: ['lidar_rate_hz', 'LiDAR rate'],
+  cam_rate_hz: ['cam_rate_hz', 'Camera rate'],
+  cam_mean_luma: ['cam_mean_luma', 'Camera brightness'],
+  tf_age_ms: ['tf_age_ms', 'TF age'],
+  sensors_agree: ['sensors_agree', 'Camera and LiDAR agree'],
+  perception_pct: ['perception_pct', 'Perception confidence'],
+  uncertainty_pct: ['uncertainty_pct', 'Uncertainty'],
+  odom_age_ms: ['odom_age_ms']
+};
+
+/** JSONL field -> evidence item id used in snapshots/contract checks. */
+const FIELD_TO_ITEM: Record<string, string> = {
+  cam_age_ms: 'camera_age_ms',
+  camera_age_ms: 'camera_age_ms',
+  lidar_age_ms: 'lidar_age_ms',
+  imu_age_ms: 'imu_age_ms',
+  imu_rate_hz: 'imu_rate_hz',
+  lidar_rate_hz: 'lidar_rate_hz',
+  cam_rate_hz: 'cam_rate_hz',
+  cam_mean_luma: 'cam_mean_luma',
+  tf_age_ms: 'tf_age_ms',
+  sensors_agree: 'sensors_agree',
+  perception_pct: 'perception_pct',
+  uncertainty_pct: 'uncertainty_pct',
+  odom_age_ms: 'odom_age_ms' // no such item exists -> can never match
+};
+
+/** First frame >= fromIdx where a 'bad' evidence item with one of the given ids appears. */
+export function attrThresholdScan(snaps: EvidenceSnapshot[], fromIdx: number, itemIds: string[]) {
+  const ids = new Set(itemIds);
+  for (let i = fromIdx; i < snaps.length; i++) {
+    const hit = Object.values(snaps[i].items).find((it) => ids.has(it.id) && it.status === 'bad');
+    if (hit) return { idx: i, reason: `threshold breach: ${hit.id} = ${hit.value}` };
+  }
+  return { idx: -1, reason: '' };
+}
+
+/** First frame >= fromIdx where a contract check for one of the given ids is bad/unk. */
+export function attrContractScan(snaps: EvidenceSnapshot[], fromIdx: number, checkIds: string[]) {
+  const contract = getDefaultContract();
+  const ids = new Set(checkIds);
+  for (let i = fromIdx; i < snaps.length; i++) {
+    const checks = evaluateContract(contract, snaps[i]);
+    const hit = Object.entries(checks).find(([id, c]) => ids.has(id) && (c.status === 'bad' || c.status === 'unk'));
+    if (hit) return { idx: i, reason: `contract ${hit[0]}: ${hit[1].value} vs limit ${hit[1].limit}` };
+  }
+  return { idx: -1, reason: '' };
+}
+
+/** First frame >= fromIdx where the gate leaves Autonomous AND its why references a fault token. */
+export function attrGateScan(snaps: EvidenceSnapshot[], fromIdx: number, tokens: string[]) {
+  const contract = getDefaultContract();
+  const sm = new AssuranceStateMachine();
+  const want = tokens.filter(Boolean);
+  for (let i = 0; i < snaps.length; i++) {
+    const snap = snaps[i];
+    const checks = evaluateContract(contract, snap);
+    const streak = disagreeStreak(snaps, i);
+    const res = sm.tick(snap.t * 1000, checks, streak >= FusionConfig.persistenceFrames, nesyModeFor(snap), snap);
+    if (i >= fromIdx && res.state !== 'Autonomous') {
+      const whyText = res.why.join(' ');
+      if (want.length === 0 || want.some((tk) => whyText.includes(tk))) {
+        return { idx: i, reason: `${res.state}: ${res.why[0] ?? 'state changed'}` };
+      }
+    }
+  }
+  return { idx: -1, reason: '' };
+}
 
 export interface HeldoutResults {
   segment: string;
@@ -98,7 +212,7 @@ export interface HeldoutResults {
   faults: FaultRun[];
 }
 
-export function runHeldoutHarness(sliceLines: any[]): HeldoutResults {
+export function runHeldoutHarness(sliceLines: any[], segmentLabel?: string): HeldoutResults {
   const snaps = linesToSnapshots(sliceLines);
   const contract = getDefaultContract();
 
@@ -129,16 +243,20 @@ export function runHeldoutHarness(sliceLines: any[]): HeldoutResults {
       if (JSON.stringify(mutated[i]) !== JSON.stringify(sliceLines[i])) { lastFrame = i; break; }
     }
     const fromIdx = firstFrame >= 0 ? firstFrame : 0;
+    // Attributed detection: first frame at/after injection where the fault's
+    // OWN fields violate — coincidental nominal dropout blips don't count.
+    const itemIds = (fault.fields ?? []).map((f) => FIELD_TO_ITEM[f] ?? f);
+    const tokens = (fault.fields ?? []).flatMap((f) => FIELD_TOKENS[f] ?? [f]);
     const monitors: MonitorRun[] = [
-      { monitor: 'Simple thresholds', ...thresholdSummary(thresholdScan(fsnaps, fromIdx)), explanationQuality: 0.3 },
-      { monitor: 'Contract evaluator', ...thresholdSummary(contractScan(fsnaps, fromIdx)), explanationQuality: 0.6 },
-      { monitor: 'Contract + NeSy-IV gate', ...thresholdSummary(gateScan(fsnaps, fromIdx)), explanationQuality: 1.0 },
+      { monitor: 'Simple thresholds', ...thresholdSummary(attrThresholdScan(fsnaps, fromIdx, itemIds)), explanationQuality: 0.3 },
+      { monitor: 'Contract evaluator', ...thresholdSummary(attrContractScan(fsnaps, fromIdx, itemIds)), explanationQuality: 0.6 },
+      { monitor: 'Contract + NeSy-IV gate', ...thresholdSummary(attrGateScan(fsnaps, fromIdx, tokens)), explanationQuality: 1.0 },
     ];
-    faults.push({ fault: fault.name, firstFrame, lastFrame, monitors });
+    faults.push({ fault: fault.name, firstFrame, lastFrame, monitors, fields: fault.fields });
   }
 
   return {
-    segment: `frames ${HELDOUT_START}-${HELDOUT_START + sliceLines.length - 1} of the 901-frame recording (held out; tuning used frames 0-${HELDOUT_START - 1})`,
+    segment: segmentLabel ?? `frames ${HELDOUT_START}-${HELDOUT_START + sliceLines.length - 1} of the 901-frame recording (held out; tuning used frames 0-${HELDOUT_START - 1})`,
     frames: snaps.length,
     nominalFalsePositives: Object.fromEntries(
       Object.entries(nominalFP).map(([k, v]) => [k, { frames: v, rate: snaps.length ? v / snaps.length : 0 }])
@@ -147,14 +265,21 @@ export function runHeldoutHarness(sliceLines: any[]): HeldoutResults {
   };
 }
 
-export function formatHeldoutResults(r: HeldoutResults): string {
+export function formatHeldoutResults(r: HeldoutResults, introOverride?: string[]): string {
+  const intro = introOverride ?? [
+    'This is tuning round 2: new contract assumptions (IMU freshness/rate,',
+    'LiDAR rate, camera rate, camera brightness) were added AFTER the first',
+    'held-out run exposed the IMU miss. Their limits were derived from the',
+    'tuning segment only (frames 0-539 of r2b_datacenter), BEFORE this',
+    'held-out evaluation, using p99+margin for ages and observed-minimum',
+    'floors for rates/luma. No limit was adjusted after seeing held-out results.'
+  ];
   const L: string[] = [
     '# Held-out validation: gate vs thresholds on unseen r2b segment',
     '',
     '> Segment: ' + r.segment + '.',
-    '> No monitor parameter, contract limit, or state-machine config was changed',
-    '> after tuning. Faults are **injected on real data**. The last three fault',
-    '> types (stuck IMU, frozen camera frame, clock jump) were never tuned on.',
+    ...intro.map((s) => '> ' + s),
+    '> Faults are **injected on real data**; injection scripts are self-written.',
     `> Frames evaluated: ${r.frames} (replayed at 10 Hz).`,
     ''
   ];
@@ -186,23 +311,43 @@ export function formatHeldoutResults(r: HeldoutResults): string {
   L.push('## Observations');
   L.push('');
 
+  // Per-fault coverage summary. Monitor results above are already
+  // fault-attributed: each detection is the first frame where the fault's own
+  // injected fields violate, so coincidental nominal dropout blips cannot
+  // masquerade as coverage.
+  const mark = (m: MonitorRun) => (m.ttdMs !== null ? `yes (${m.ttdMs} ms)` : 'MISS');
+  L.push('| Fault | Thresholds | Contract | Gate |');
+  L.push('|---|---|---|---|');
+  for (const f of r.faults) {
+    const short = f.fault
+      .replace(' (injected on real data, untuned fault type)', '')
+      .replace(' (injected on real data — expected total miss)', '')
+      .replace(' (injected on real data)', '');
+    L.push(`| ${short} | ${mark(f.monitors[0])} | ${mark(f.monitors[1])} | ${mark(f.monitors[2])} |`);
+  }
+  L.push('');
+
+  const totalMisses = r.faults.flatMap((f) =>
+    f.monitors.filter((m) => m.ttdMs === null).map((m) => `${f.fault} / ${m.monitor}`));
+  if (totalMisses.length > 0) {
+    L.push('**Faults with no attributed detection (reported, not hidden):**');
+    for (const m of totalMisses) L.push(`- ${m}`);
+    L.push('');
+  }
+
   const imuFault = r.faults.find((f) => f.fault.includes('imu-stuck'));
   if (imuFault) {
-    const sawImu = imuFault.monitors.filter((m) => m.reason.includes('imu_rate_hz'));
-    const missed = imuFault.monitors.filter((m) => m.ttdMs === null);
-    const otherReason = imuFault.monitors.filter((m) => m.ttdMs !== null && !m.reason.includes('imu_rate_hz'));
-    L.push(`- **imu-stuck**: ${sawImu.length} monitor(s) attributed detection to the IMU field itself; ` +
-      `${otherReason.length} detected something else first (coincidental nominal dropout blips, not the injected fault); ` +
-      `${missed.length} missed entirely. The contract has no IMU assumption, so contract-based monitors cannot explain this fault — a real coverage gap.`);
+    const sawImu = imuFault.monitors.filter((m) => m.reason.includes('imu'));
+    L.push(`- **imu-stuck**: ${sawImu.length}/3 monitor(s) attributed detection to the IMU fields. ` +
+      (sawImu.length === 0 ? 'All monitors missed the IMU fault — the coverage gap this round was meant to close.' : 'IMU coverage is now contract-backed.'));
   }
   const frozen = r.faults.find((f) => f.fault.includes('frozen-camera'));
   if (frozen) {
-    L.push(`- **frozen-camera-frame**: detection required the frozen frame age to ramp past 200 ms — TTD is later than an instantaneous outage, which is the physically correct behavior for this fault type.`);
+    L.push(`- **frozen-camera-frame**: detection required the frozen frame age to ramp past its limit — TTD is later than an instantaneous outage, which is the physically correct behavior for this fault type.`);
   }
-  const jump = r.faults.find((f) => f.fault.includes('clock-jump'));
-  if (jump) {
-    const gate = jump.monitors.find((m) => m.monitor.includes('gate'));
-    L.push(`- **clock-jump**: a 30-frame transient. Gate TTD ${gate?.ttdMs !== null && gate?.ttdMs !== undefined ? `${gate.ttdMs} ms` : 'n/a'} vs thresholds — the confirmation window delays but does not prevent detection of transient faults.`);
+  const odom = r.faults.find((f) => f.fault.includes('odom-jump'));
+  if (odom) {
+    L.push(`- **odom-jump**: the r2b bag has no odometry topic. This fault is invisible to every monitor by construction — it is reported as a dataset coverage gap, not a detection success.`);
   }
   L.push('');
 

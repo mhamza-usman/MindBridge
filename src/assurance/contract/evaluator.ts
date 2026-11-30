@@ -14,6 +14,7 @@ export function evaluateContract(contract: Contract, evidence: EvidenceSnapshot)
     results[a.id] = {
       label: a.label,
       limit: a.limit,
+      limitNote: a.limitNote,
       status: item ? a.check(evidence) : 'unk',
       value: item ? item.value : 'Not in dataset'
     };

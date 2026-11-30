@@ -26,6 +26,8 @@ export interface Assumption {
   check: (e: EvidenceSnapshot) => Validity;
   /** false = the dataset does not contain this signal; UI shows "Not in dataset" and it is not evaluated. */
   inDataset?: boolean;
+  /** How a DERIVED limit was computed (shown on hover in the contract view). */
+  limitNote?: string;
 }
 
 /** Result of one contract check: actual value vs limit, for evidence-backed explanations. */
@@ -34,6 +36,7 @@ export interface ContractCheckResult {
   value: string;
   limit: string;
   label: string;
+  limitNote?: string;
 }
 
 export interface Contract {

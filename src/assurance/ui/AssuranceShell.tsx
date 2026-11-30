@@ -431,7 +431,9 @@ export default function AssuranceShell() {
                     const focused = alertFocus === a.id;
                     return (
                       <tr key={a.id} style={focused ? {background:'rgba(196,22,42,0.08)'} : undefined}>
-                        <td>{a.label}</td><td>{a.limit}</td><td className="v">{val}</td>
+                        <td>{a.label}</td>
+                        <td title={a.limitNote}>{a.limit}{a.limitNote ? ' · DERIVED' : ''}</td>
+                        <td className="v">{val}</td>
                         <td><span className={`v2-st ${status}`} style={{textAlign:'left'}}>{!inDataset ? 'Not in dataset' : status === 'ok' ? 'Within limit' : status === 'warn' ? 'Watch' : status === 'bad' ? 'Violated' : 'No data'}</span></td>
                       </tr>
                     );

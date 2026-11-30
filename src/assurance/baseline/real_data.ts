@@ -23,6 +23,8 @@ export interface InjectedFault {
   description: string;
   /** returns a mutated copy of the JSONL line, or null to leave unchanged */
   mutate: (line: any, idx: number) => any;
+  /** JSONL field names this fault injects — used to check whether a detection reason actually references the fault. */
+  fields?: string[];
 }
 
 export const REAL_FAULTS: InjectedFault[] = [
@@ -139,6 +141,8 @@ export interface FaultRun {
   firstFrame: number;
   lastFrame: number;
   monitors: MonitorRun[];
+  /** Injected JSONL field names, for attribution checks. */
+  fields?: string[];
 }
 
 export interface RealDataResults {

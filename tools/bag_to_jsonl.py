@@ -30,7 +30,11 @@ import json
 import os
 import sys
 from pathlib import Path
+
+import numpy as np
 from rosbags.rosbag2 import Reader
+from rosbags.highlevel import AnyReader
+from rosbags.typesys import Stores, get_typestore
 
 # ---------------------------------------------------------------
 # UPDATE these after running --list-topics on the actual bag.
@@ -97,7 +101,69 @@ def collect_timestamps(bag_path: str) -> tuple[dict, float, float]:
     for topic, ts in topic_ts.items():
         rel[topic] = sorted(t - t_start for t in ts)
 
-    return rel, cam, lidar, tf, t_end - t_start
+    topics = {"cam": cam, "lidar": lidar, "tf": tf, "imu": imu, "odom": odom}
+    return rel, topics, t_end - t_start, t_start
+
+
+def decode_gray_mean(data: bytes, height: int, width: int, encoding: str):
+    """Mean grayscale value (0-255) of one image frame. None if undecodable."""
+    enc = (encoding or "").lower()
+    if enc in ("rgb8", "bgr8", "8uc3"):
+        arr = np.frombuffer(data, dtype=np.uint8)
+        if arr.size != height * width * 3:
+            return None
+        img = arr.reshape((height, width, 3)).astype(np.float32).mean(axis=2)
+        return float(img.mean())
+    if enc in ("mono8", "8uc1"):
+        arr = np.frombuffer(data, dtype=np.uint8)
+        if arr.size != height * width:
+            return None
+        return float(arr.astype(np.float32).mean())
+    return None
+
+
+def collect_camera_lumas(bag_path: str, cam_topic: str | None):
+    """Mean grayscale (luma) per frame for ONE camera topic, with rel. timestamps.
+
+    Real measurement used for black/frozen-frame detection. Returns
+    [(t_seconds, luma), ...] sorted by t.
+    """
+    if not cam_topic:
+        return []
+    try:
+        typestore = get_typestore(Stores.ROS2_HUMBLE)
+    except Exception:
+        try:
+            typestore = get_typestore(Stores.ROS2_IRON)
+        except Exception:
+            return []
+
+    out: list[tuple[float, float]] = []
+    t0 = None
+    with AnyReader([Path(bag_path)], default_typestore=typestore) as reader:
+        conns = [c for c in reader.connections if c.topic == cam_topic]
+        if not conns:
+            return []
+        # first pass for t0
+        first_ts = None
+        msgs = []
+        for connection, timestamp, rawdata in reader.messages(connections=conns):
+            t = timestamp / 1_000_000_000.0
+            if first_ts is None:
+                first_ts = t
+            msgs.append((t, connection, rawdata))
+        if first_ts is None:
+            return []
+        for t, connection, rawdata in msgs:
+            try:
+                msg = reader.deserialize(rawdata, connection.msgtype)
+                enc = getattr(msg, "encoding", "") or ""
+                luma = decode_gray_mean(bytes(msg.data), int(msg.height), int(msg.width), enc)
+            except Exception:
+                luma = None
+            if luma is not None:
+                out.append((round(t - first_ts, 3), round(luma, 2)))
+    return out
 
 
 def age_at(ts_list: list[float], query: float) -> float:
@@ -117,6 +183,17 @@ def rate_at(ts_list: list[float], query: float, window: float = 2.0) -> float:
     return sum(1 for t in ts_list if query - window <= t <= query) / window
 
 
+def luma_at(series: list[tuple[float, float]], query: float):
+    """Luma of the most recent camera frame at or before query (None if none yet)."""
+    val = None
+    for t, l in series:
+        if t <= query:
+            val = l
+        else:
+            break
+    return val
+
+
 def derive_state(cam_age: float, lidar_age: float,
                  sensors_agree: bool, history_violated: bool) -> str:
     if cam_age > 1500 or lidar_age > 1500:
@@ -128,7 +205,10 @@ def derive_state(cam_age: float, lidar_age: float,
 
 
 def generate(bag_path: str, args) -> list[dict]:
-    ts_map, cam_topic, lidar_topic, tf_topic, duration = collect_timestamps(bag_path)
+    ts_map, topics, duration, t_start = collect_timestamps(bag_path)
+    cam_topic = topics.get("cam")
+    lidar_topic = topics.get("lidar")
+    tf_topic = topics.get("tf")
 
     if not cam_topic or not lidar_topic:
         print("ERROR: Required topics not found. Run with --list-topics to see what is available.")
@@ -137,6 +217,17 @@ def generate(bag_path: str, args) -> list[dict]:
     cam_ts   = ts_map.get(cam_topic,   [])
     lidar_ts = ts_map.get(lidar_topic, [])
     tf_ts    = ts_map.get(tf_topic,    []) if tf_topic else []
+    imu_topic = topics.get("imu")
+    imu_ts   = ts_map.get(imu_topic,   []) if imu_topic else []
+    lidar_rate_ts = lidar_ts  # rate computed from same stream
+
+    # Real per-frame brightness for the representative camera (black/frozen
+    # frame detection). Times shifted onto the same t=0 origin as the replay.
+    luma_frames = collect_camera_lumas(bag_path, cam_topic)
+    # Rebase luma times: collect_camera_lumas used the camera's first msg as 0;
+    # the replay origin is the earliest timestamp across all topics.
+    cam_first_ts = cam_ts[0] if cam_ts else 0.0
+    luma_series = [(round(t + cam_first_ts, 3), l) for t, l in luma_frames]
 
     inject        = args.inject
     stale_start   = args.stale_start
@@ -152,7 +243,11 @@ def generate(bag_path: str, args) -> list[dict]:
         cam_age   = age_at(cam_ts,   t)
         lidar_age = age_at(lidar_ts, t)
         tf_age    = age_at(tf_ts, t) if tf_ts else None
+        imu_age   = age_at(imu_ts,   t) if imu_ts else None
         cam_rate  = rate_at(cam_ts,  t)
+        lidar_rate = rate_at(lidar_ts, t)
+        imu_rate  = rate_at(imu_ts,  t) if imu_ts else None
+        luma      = luma_at(luma_series, t)
 
         glare_detected = False
         sensors_agree  = True
@@ -196,6 +291,12 @@ def generate(bag_path: str, args) -> list[dict]:
             "lidar_age_ms"      : round(lidar_age, 1),
             "tf_age_ms"         : round(tf_age,    1) if tf_age is not None else None,
             "cam_rate_hz"       : round(cam_rate,  1),
+            "lidar_rate_hz"     : round(lidar_rate, 1),
+            # Real per-stream freshness/rate from bag timestamps. null = topic absent.
+            "imu_age_ms"        : round(imu_age,   1) if imu_age is not None else None,
+            "imu_rate_hz"       : round(imu_rate,  1) if imu_rate is not None else None,
+            # Measured mean grayscale of the representative camera frame.
+            "cam_mean_luma"     : luma,
             "saturated_px_pct"  : round(saturated_px, 2),
             "glare_detected"    : glare_detected,
             "sensors_agree"     : sensors_agree,
